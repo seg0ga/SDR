@@ -1,5 +1,6 @@
 #include "rx.h"
 #include "modulate.h"
+#include "demodulate.h"
 #include "sdr.h"
 #include "config.h"
 #include "gui.h"
@@ -46,6 +47,9 @@ int run_rx(const char *uri, SignalData &data) {
     size_t num_symbols = total_samples / SPS;
     size_t num_bits = (mode ? num_symbols * 2 : num_symbols);
 
+    int *rx_bits = (int*)malloc(rx_mtu * 2 * sizeof(int));
+    int16_t *rx_filtered = (int16_t*)malloc(2 * rx_mtu * sizeof(int16_t));
+    int16_t *rx_symbols = (int16_t*)malloc(2 * rx_mtu * sizeof(int16_t));
     int *tx_bits = (int*)malloc(num_bits * sizeof(int));
     int16_t *mod_sym = (int16_t*)malloc(2 * num_symbols * sizeof(int16_t));
     int16_t *upsampled = (int16_t*)malloc(2 * total_samples * sizeof(int16_t));
@@ -67,9 +71,20 @@ int run_rx(const char *uri, SignalData &data) {
         long long timeNs = last_time;
         int sr = SoapySDRDevice_readStream(sdr, rxStream, rx_buffs, rx_mtu, &flags, &timeNs, timeoutUs);
 
-        for (int i = 0; i < sr; i++) {
-            data.samples[i] = std::complex<double>(rx_buffer[2 * i], rx_buffer[2 * i + 1]);
-        }
+        if (sr > 0){
+            for (int i = 0; i < sr; i++){
+                data.samples[i]=std::complex<double>(rx_buffer[2*i],rx_buffer[2*i+1]);}
+
+            matched_filter(rx_buffer, rx_filtered, (size_t)sr);
+            size_t sym_count = mueller_muller(rx_filtered, (size_t)sr, rx_symbols, SPS);
+            demodulate_bits(rx_symbols, rx_bits, sym_count, mode);
+
+            if (buffers_read%10==0){
+                size_t bit_count=mode?sym_count*2:sym_count;
+                printf("RX bits (%zu): ", bit_count);
+                for (size_t i = 0; i < bit_count; i++) {
+                    printf("%d", rx_bits[i]);}
+                printf("\n");}}
 
         printf("Buffer: %lu - Samples: %i, Flags: %i, Time: %lli, TimeDiff: %lli\n", buffers_read, sr, flags, timeNs, timeNs - last_time);
         last_time = timeNs;
@@ -82,6 +97,9 @@ int run_rx(const char *uri, SignalData &data) {
 
     fclose(file);
     free(rx_buffer);
+    free(rx_bits);
+    free(rx_filtered);
+    free(rx_symbols);
     free(tx_buff);
     free(tx_bits);
     free(mod_sym);
