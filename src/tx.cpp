@@ -17,6 +17,7 @@ int run_tx(const char *uri, SignalData &data) {
     data.sample_rate = sample_rate;
     int rx_freq = freq2;
     int tx_freq = freq1;
+    data.center_freq = rx_freq;
     const char *filename = "txdata.pcm";
 
     SoapySDRDevice_setSampleRate(sdr, SOAPY_SDR_RX, 0, sample_rate);
@@ -56,6 +57,9 @@ int run_tx(const char *uri, SignalData &data) {
         bf = fopen("../bits.txt", "r");
     }
     size_t count = 0;
+    for (size_t i=0;i<13 && count<num_bits;i++){
+        tx_bits[count++]=barker_bits[i];
+    }
     if (bf) {
         int ch;
         while ((ch = fgetc(bf)) != EOF && count < num_bits) {

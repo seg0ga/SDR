@@ -3,10 +3,63 @@
 #include <SDL_opengl.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <vector>
 #include "imgui.h"
 #include "implot.h"
 #include "backends/imgui_impl_sdl2.h"
 #include "backends/imgui_impl_opengl3.h"
+
+static void compute_fft_db(const std::vector<std::complex<double>> &samples, int fft_size, std::vector<float> &out_db) {
+    out_db.assign(fft_size, -120.0f);
+    if (samples.empty() || fft_size <= 0 || (fft_size & (fft_size - 1)) != 0) {
+        return;
+    }
+
+    static std::vector<std::complex<double>> buf;
+    buf.assign(fft_size, std::complex<double>(0.0, 0.0));
+
+    const int copy_count = std::min(static_cast<int>(samples.size()), fft_size);
+    const double two_pi = 6.28318530717958647692;
+    for (int i = 0; i < copy_count; ++i) {
+        const double win = 0.5 * (1.0 - std::cos(two_pi * i / (fft_size - 1)));
+        buf[i] = samples[i] * win;
+    }
+
+    for (int i = 1, j = 0; i < fft_size; ++i) {
+        int bit = fft_size >> 1;
+        for (; j & bit; bit >>= 1) {
+            j ^= bit;
+        }
+        j ^= bit;
+        if (i < j) {
+            std::swap(buf[i], buf[j]);
+        }
+    }
+
+    for (int len = 2; len <= fft_size; len <<= 1) {
+        const double ang = -two_pi / len;
+        const std::complex<double> wlen(std::cos(ang), std::sin(ang));
+        for (int i = 0; i < fft_size; i += len) {
+            std::complex<double> w(1.0, 0.0);
+            for (int j = 0; j < len / 2; ++j) {
+                const std::complex<double> u = buf[i + j];
+                const std::complex<double> v = buf[i + j + len / 2] * w;
+                buf[i + j] = u + v;
+                buf[i + j + len / 2] = u - v;
+                w *= wlen;
+            }
+        }
+    }
+
+    const int half = fft_size / 2;
+    const double norm = static_cast<double>(fft_size) * 2500.0;
+    for (int k = 0; k < fft_size; ++k) {
+        const int shifted = (k + half) % fft_size;
+        const double mag = std::abs(buf[shifted]) / norm;
+        out_db[k] = static_cast<float>(20.0 * std::log10(mag + 1e-6));
+    }
+}
 
 static void apply_theme(bool dark) {
     ImGuiStyle &style = ImGui::GetStyle();
@@ -135,6 +188,14 @@ void run_gui(SignalData &data) {
 
     const ImPlotFlags plot_flags = ImPlotFlags_NoMenus;
 
+    constexpr int wf_fft_size = 512;
+    constexpr int wf_rows = 128;
+    std::vector<float> wf_data(wf_rows * wf_fft_size, -100.0f);
+    std::vector<float> wf_row(wf_fft_size, -100.0f);
+    static float wf_min_db = -90.0f;
+    static float wf_max_db = 0.0f;
+    static bool wf_paused = false;
+
     while (data.running) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -179,7 +240,6 @@ void run_gui(SignalData &data) {
 
         const float settings_w = std::clamp(available.x * 0.25f, 220.0f, 320.0f);
         const float plots_total_w = available.x - settings_w - ImGui::GetStyle().ItemSpacing.x;
-        const float plot_w = (plots_total_w - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
 
         ImGui::BeginChild("SettingsPanel", ImVec2(settings_w, available.y), true);
         {
@@ -249,60 +309,118 @@ void run_gui(SignalData &data) {
 
         const int count = static_cast<int>(data.samples.size());
 
+        if (!wf_paused && count > 0) {
+            compute_fft_db(data.samples, wf_fft_size, wf_row);
+            std::memmove(wf_data.data() + wf_fft_size, wf_data.data(),
+                         sizeof(float) * static_cast<size_t>((wf_rows - 1) * wf_fft_size));
+            std::memcpy(wf_data.data(), wf_row.data(), sizeof(float) * static_cast<size_t>(wf_fft_size));
+        }
+
         const ImVec4 col_i    = dark_mode ? ImVec4(0.20f, 0.75f, 1.00f, 0.90f) : ImVec4(0.05f, 0.50f, 0.85f, 0.95f);
         const ImVec4 col_q    = dark_mode ? ImVec4(1.00f, 0.60f, 0.20f, 0.90f) : ImVec4(0.88f, 0.45f, 0.05f, 0.95f);
         const ImVec4 col_mag  = dark_mode ? ImVec4(0.20f, 0.85f, 0.55f, 0.95f) : ImVec4(0.08f, 0.65f, 0.40f, 0.95f);
         const ImVec4 col_dots = dark_mode ? ImVec4(0.20f, 0.75f, 1.00f, 0.85f) : ImVec4(0.05f, 0.50f, 0.85f, 0.85f);
 
-        if (ImPlot::BeginPlot("Constellation (I and Q)", ImVec2(plot_w, available.y),
-                             plot_flags | ImPlotFlags_NoLegend | ImPlotFlags_Equal)) {
-            ImPlot::SetupAxes("I", "Q");
-            ImPlot::SetupAxesLimits(-2500, 2500, -2500, 2500);
+        ImGui::BeginChild("PlotsPanel", ImVec2(plots_total_w, available.y), false);
+        if (ImGui::BeginTabBar("PlotTabs")) {
+            if (ImGui::BeginTabItem("Signals")) {
+                const ImVec2 tab_avail = ImGui::GetContentRegionAvail();
+                const float plot_w = (tab_avail.x - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
 
-            ImPlotSpec spec_dots;
-            spec_dots.Marker = ImPlotMarker_Circle;
-            spec_dots.MarkerSize = 2.5f;
-            spec_dots.MarkerFillColor = col_dots;
-            spec_dots.MarkerLineColor = col_dots;
-            spec_dots.LineWeight = 1.0f;
-            ImPlot::PlotScatterG("IQ", [](int index, void *ptr) {
-                auto &signal = *static_cast<SignalData *>(ptr);
-                return ImPlotPoint(signal.samples[index].real(), signal.samples[index].imag());
-            }, &data, count, spec_dots);
-            ImPlot::EndPlot();
+                if (ImPlot::BeginPlot("Constellation (I and Q)", ImVec2(plot_w, tab_avail.y),
+                                     plot_flags | ImPlotFlags_NoLegend | ImPlotFlags_Equal)) {
+                    ImPlot::SetupAxes("I", "Q");
+                    ImPlot::SetupAxesLimits(-2500, 2500, -2500, 2500);
+
+                    ImPlotSpec spec_dots;
+                    spec_dots.Marker = ImPlotMarker_Circle;
+                    spec_dots.MarkerSize = 2.5f;
+                    spec_dots.MarkerFillColor = col_dots;
+                    spec_dots.MarkerLineColor = col_dots;
+                    spec_dots.LineWeight = 1.0f;
+                    const int const_count = count / 10;
+                    ImPlot::PlotScatterG("IQ", [](int index, void *ptr) {
+                        auto &signal = *static_cast<SignalData *>(ptr);
+                        return ImPlotPoint(signal.samples[index * 10].real(), signal.samples[index * 10].imag());
+                    }, &data, const_count, spec_dots);
+                    ImPlot::EndPlot();
+                }
+
+                ImGui::SameLine();
+
+                ImPlot::SetNextAxesToFit();
+                if (ImPlot::BeginPlot("Amplitude vs Time", ImVec2(plot_w, tab_avail.y), plot_flags)) {
+                    ImPlot::SetupAxes("Time, ms", "Amplitude");
+
+                    ImPlotSpec spec_i;
+                    spec_i.LineColor = col_i;
+                    spec_i.LineWeight = 1.5f;
+                    ImPlot::PlotLineG("I", [](int index, void *ptr) {
+                        auto &signal = *static_cast<SignalData *>(ptr);
+                        return ImPlotPoint(1000.0 * index / signal.sample_rate, signal.samples[index].real());
+                    }, &data, count, spec_i);
+
+                    ImPlotSpec spec_q;
+                    spec_q.LineColor = col_q;
+                    spec_q.LineWeight = 1.5f;
+                    ImPlot::PlotLineG("Q", [](int index, void *ptr) {
+                        auto &signal = *static_cast<SignalData *>(ptr);
+                        return ImPlotPoint(1000.0 * index / signal.sample_rate, signal.samples[index].imag());
+                    }, &data, count, spec_q);
+
+                    ImPlotSpec spec_mag;
+                    spec_mag.LineColor = col_mag;
+                    spec_mag.LineWeight = 1.8f;
+                    ImPlot::PlotLineG("|IQ|", [](int index, void *ptr) {
+                        auto &signal = *static_cast<SignalData *>(ptr);
+                        return ImPlotPoint(1000.0 * index / signal.sample_rate, std::abs(signal.samples[index]));
+                    }, &data, count, spec_mag);
+                    ImPlot::EndPlot();
+                }
+
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Waterfall")) {
+                if (ImGui::Button(wf_paused ? "Resume" : "Pause", ImVec2(80.0f, 0.0f))) {
+                    wf_paused = !wf_paused;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear", ImVec2(80.0f, 0.0f))) {
+                    std::fill(wf_data.begin(), wf_data.end(), -120.0f);
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(160.0f);
+                ImGui::DragFloatRange2("##wf_range", &wf_min_db, &wf_max_db, 1.0f, -140.0f, 20.0f, "Min: %.0f dB", "Max: %.0f dB");
+
+                const ImVec2 wf_avail = ImGui::GetContentRegionAvail();
+                const float scale_w = 72.0f;
+                const float wf_plot_w = std::max(100.0f, wf_avail.x - scale_w - ImGui::GetStyle().ItemSpacing.x);
+                const double center_mhz = (data.center_freq > 0.0 ? data.center_freq : freq1 * 1e6) / 1e6;
+                const double half_bw_mhz = (data.sample_rate > 0.0 ? data.sample_rate : 1e6) / 2e6;
+
+                ImPlot::PushColormap(ImPlotColormap_Viridis);
+                ImPlot::SetNextAxesToFit();
+                if (ImPlot::BeginPlot("Waterfall Spectrogram", ImVec2(wf_plot_w, wf_avail.y),
+                                     plot_flags | ImPlotFlags_NoLegend)) {
+                    ImPlot::SetupAxes("Frequency, MHz", "History (frames)");
+                    ImPlot::SetupAxisFormat(ImAxis_X1, "%.2f");
+                    ImPlot::PlotHeatmap("##waterfall", wf_data.data(), wf_rows, wf_fft_size,
+                                        wf_min_db, wf_max_db, nullptr,
+                                        ImPlotPoint(center_mhz - half_bw_mhz, -static_cast<double>(wf_rows)),
+                                        ImPlotPoint(center_mhz + half_bw_mhz, 0.0));
+                    ImPlot::EndPlot();
+                }
+                ImGui::SameLine();
+                ImPlot::ColormapScale("##wf_scale", wf_min_db, wf_max_db, ImVec2(scale_w, wf_avail.y), "%.0f dB");
+                ImPlot::PopColormap();
+
+                ImGui::EndTabItem();
+            }
+
+            ImGui::EndTabBar();
         }
-
-        ImGui::SameLine();
-
-        ImPlot::SetNextAxesToFit();
-        if (ImPlot::BeginPlot("Amplitude vs Time", ImVec2(plot_w, available.y), plot_flags)) {
-            ImPlot::SetupAxes("Time, ms", "Amplitude");
-
-            ImPlotSpec spec_i;
-            spec_i.LineColor = col_i;
-            spec_i.LineWeight = 1.5f;
-            ImPlot::PlotLineG("I", [](int index, void *ptr) {
-                auto &signal = *static_cast<SignalData *>(ptr);
-                return ImPlotPoint(1000.0 * index / signal.sample_rate, signal.samples[index].real());
-            }, &data, count, spec_i);
-
-            ImPlotSpec spec_q;
-            spec_q.LineColor = col_q;
-            spec_q.LineWeight = 1.5f;
-            ImPlot::PlotLineG("Q", [](int index, void *ptr) {
-                auto &signal = *static_cast<SignalData *>(ptr);
-                return ImPlotPoint(1000.0 * index / signal.sample_rate, signal.samples[index].imag());
-            }, &data, count, spec_q);
-
-            ImPlotSpec spec_mag;
-            spec_mag.LineColor = col_mag;
-            spec_mag.LineWeight = 1.8f;
-            ImPlot::PlotLineG("|IQ|", [](int index, void *ptr) {
-                auto &signal = *static_cast<SignalData *>(ptr);
-                return ImPlotPoint(1000.0 * index / signal.sample_rate, std::abs(signal.samples[index]));
-            }, &data, count, spec_mag);
-            ImPlot::EndPlot();
-        }
+        ImGui::EndChild();
 
         ImGui::End();
 

@@ -17,6 +17,17 @@ void matched_filter(const int16_t *in, int16_t *out, size_t num){
         out[2*n]=(int16_t)(i/SPS);
         out[2*n+1]=(int16_t)(q/SPS);}}
 
+
+int barker(const int *rx_bits, size_t num_bits){
+    if (num_bits<13) return -1;
+
+    for (size_t i=0;i<=num_bits-13;i++){
+        int corr = 0;
+        for (size_t k = 0; k < 13; k++) {
+            corr += (rx_bits[i + k] == barker_bits[k]) ? 1 : -1;}
+        if (corr >= 12 || corr <= -12) {return (int)i;}}
+    return -1;}
+
 size_t mueller_muller(const int16_t *in, size_t num, int16_t *out, int sps) {
     if (num==0 || sps<=0) return 0;
 

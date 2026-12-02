@@ -18,6 +18,7 @@ int run_rx(const char *uri, SignalData &data) {
     data.sample_rate = sample_rate;
     int rx_freq = freq1;
     int tx_freq = freq2;
+    data.center_freq = rx_freq;
     const char *filename = "rxdata.pcm";
 
     SoapySDRDevice_setSampleRate(sdr, SOAPY_SDR_RX, 0, sample_rate);
