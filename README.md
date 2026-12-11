@@ -18,7 +18,7 @@
 ├── include/
 │   ├── config.h        # Частоты, SPS, фильтр h и режим модуляции
 │   ├── modulate.h      # BPSK, QPSK, апсэмплинг и свертка
-│   ├── demodulate.h    #
+│   ├── demodulate.h    # Фильтр, синхронизация, Баркер и демодуляция
 │   ├── sdr.h           # Инициализация PlutoSDR
 │   ├── tx.h            # Передача
 │   ├── gui.h           # Структура SignalData и вызов GUI
@@ -27,7 +27,7 @@
 │   ├── main.cpp        # Запуск rx/tx режимов
 │   ├── gui.cpp         # Графический интерфейс
 │   ├── modulate.cpp    # Генерация бит, BPSK/QPSK и свертка
-│   ├── demodulate.cpp  # 
+│   ├── demodulate.cpp  # Фильтр, Мюллер-Мюллер, Костас, Баркер и биты
 │   ├── plot.py         # Отрисовка I/Q
 │   ├── sdr.cpp         # Создание устройства в SoapySDR
 │   ├── tx.cpp          # Создание и отправка семплов
